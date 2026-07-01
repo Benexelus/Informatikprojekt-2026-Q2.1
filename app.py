@@ -1231,10 +1231,10 @@ def screen_settings():
     st.markdown("""
     <div style='font-size:10px; color:#888; font-family:monospace; margin-bottom:8px; line-height:1.6'>
     Für echte KI-Antworten und NPC-Dialoge benötigst du einen API-Key von Anthropic.<br>
-    1. Gehe auf <b style='color:#97C459'>console.anthropic.com</b><br>
-    2. Registriere dich kostenlos<br>
-    3. Gehe zu "API Keys" → "Create Key"<br>
-    4. Kopiere den Key (beginnt mit sk-ant-...) und trage ihn hier ein
+    1. Gehe auf <b style='color:#97C459'>aistudio.google.com</b><br>
+    2. Mit Google-Account einloggen<br>
+    3. Klicke auf "Get API Key" → "Create API Key"<br>
+    4. Kopiere den Key und trage ihn hier ein
     </div>
     """, unsafe_allow_html=True)
 
@@ -1248,8 +1248,8 @@ def screen_settings():
         "Anthropic API-Key",
         value=aktueller_key,
         type="password",
-        placeholder="sk-ant-...",
-        help="Wird lokal gespeichert, niemals auf GitHub hochladen!"
+        placeholder="AIza...",
+        help="Gemini API-Key von aistudio.google.com — kostenlos!"
     )
 
     if ki_verfuegbar(neuer_key):

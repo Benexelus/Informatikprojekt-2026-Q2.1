@@ -1,89 +1,90 @@
 """
-Waldpfade — KI-Integration
-Verbindet das Spiel mit der Claude API für dynamische Spielleitung.
+Waldpfade — KI-Integration (Google Gemini)
+Verbindet das Spiel mit der Gemini API für dynamische Spielleitung.
 """
 
 import re
 import os
+import json
 from typing import Optional
 
 try:
-    import anthropic
-    ANTHROPIC_VERFUEGBAR = True
+    import google.generativeai as genai
+    GEMINI_VERFUEGBAR = True
 except ImportError:
-    ANTHROPIC_VERFUEGBAR = False
+    GEMINI_VERFUEGBAR = False
 
 
 def ki_verfuegbar(api_key: str) -> bool:
     """Prüft ob die KI einsatzbereit ist."""
-    return ANTHROPIC_VERFUEGBAR and bool(api_key and api_key.startswith("sk-ant-"))
+    return GEMINI_VERFUEGBAR and bool(api_key and len(api_key) > 10)
+
+
+def _get_model(api_key: str):
+    """Gibt ein konfiguriertes Gemini-Modell zurück."""
+    genai.configure(api_key=api_key)
+    return genai.GenerativeModel("gemini-1.5-flash")
 
 
 def aktion_ausfuehren(aktion: str, kontext: str, api_key: str,
                        gespraeche_history: list = None) -> dict:
     """
-    Sendet eine Spieleraktion an Claude und gibt die Antwort zurück.
-    
+    Sendet eine Spieleraktion an Gemini und gibt die Antwort zurück.
+
     Rückgabe:
     {
-        "antwort": str,          # Die erzählerische Antwort
-        "warnung": bool,         # True wenn ⚠️ WARNUNG enthalten
-        "aenderungen": dict,     # Geparste Spielzustandsänderungen
-        "fehler": str | None     # Fehlermeldung falls vorhanden
+        "antwort": str,
+        "warnung": bool,
+        "aenderungen": dict,
+        "fehler": str | None
     }
     """
     if not ki_verfuegbar(api_key):
         return _fallback_antwort(aktion)
 
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        model = _get_model(api_key)
 
-        messages = []
+        # Gesprächshistorie aufbauen
+        history_text = ""
         if gespraeche_history:
             for eintrag in gespraeche_history[-6:]:
-                messages.append({"role": "user", "content": eintrag["aktion"]})
-                messages.append({"role": "assistant", "content": eintrag["antwort"]})
+                history_text += f"\nSpieler: {eintrag['aktion']}\nSpielleiter: {eintrag['antwort']}"
 
-        messages.append({"role": "user", "content": aktion})
+        prompt = f"{kontext}\n\n{history_text}\n\nSpieler: {aktion}\nSpielleiter:"
 
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=400,
-            system=kontext,
-            messages=messages
-        )
-
-        antwort_text = response.content[0].text
+        response = model.generate_content(prompt)
+        antwort_text = response.text.strip()
         return _parse_antwort(antwort_text)
 
-    except anthropic.AuthenticationError:
-        return {
-            "antwort": "❌ API-Key ungültig. Bitte überprüfe deinen Anthropic API-Key in den Einstellungen.",
-            "warnung": False,
-            "aenderungen": {},
-            "fehler": "auth_error"
-        }
-    except anthropic.RateLimitError:
-        return {
-            "antwort": "⏳ Zu viele Anfragen. Bitte einen Moment warten.",
-            "warnung": False,
-            "aenderungen": {},
-            "fehler": "rate_limit"
-        }
     except Exception as e:
-        return {
-            "antwort": f"Die KI ist gerade nicht erreichbar. ({str(e)[:50]})",
-            "warnung": False,
-            "aenderungen": {},
-            "fehler": str(e)
-        }
+        fehler = str(e)
+        if "API_KEY" in fehler.upper() or "invalid" in fehler.lower():
+            return {
+                "antwort": "❌ Gemini API-Key ungültig. Bitte überprüfe deinen Key in den Einstellungen.",
+                "warnung": False,
+                "aenderungen": {},
+                "fehler": "auth_error"
+            }
+        elif "quota" in fehler.lower() or "limit" in fehler.lower():
+            return {
+                "antwort": "⏳ Zu viele Anfragen. Bitte einen Moment warten.",
+                "warnung": False,
+                "aenderungen": {},
+                "fehler": "rate_limit"
+            }
+        else:
+            return {
+                "antwort": f"Die KI ist gerade nicht erreichbar. ({fehler[:60]})",
+                "warnung": False,
+                "aenderungen": {},
+                "fehler": fehler
+            }
 
 
 def npc_dialog(npc: dict, spieler_frage: str, kontext: str, api_key: str,
                dialog_history: list = None) -> dict:
-    """
-    Lässt einen NPC auf eine Spielerfrage antworten.
-    """
+    """Lässt einen NPC auf eine Spielerfrage antworten."""
     if not ki_verfuegbar(api_key):
         return _fallback_npc_dialog(npc, spieler_frage)
 
@@ -104,24 +105,18 @@ Wenn Beziehung < -20: feindselig.
 Erinnerungen an den Spieler: {', '.join(npc.get('erinnerungen', [])) or 'noch keine'}"""
 
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        model = _get_model(api_key)
 
-        messages = []
+        history_text = ""
         if dialog_history:
             for d in dialog_history[-4:]:
-                messages.append({"role": "user", "content": d["frage"]})
-                messages.append({"role": "assistant", "content": d["antwort"]})
+                history_text += f"\nSpieler: {d['frage']}\n{npc['name']}: {d['antwort']}"
 
-        messages.append({"role": "user", "content": spieler_frage})
+        prompt = f"{npc_kontext}\n{history_text}\n\nSpieler: {spieler_frage}\n{npc['name']}:"
 
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=200,
-            system=npc_kontext,
-            messages=messages
-        )
+        response = model.generate_content(prompt)
+        antwort = response.text.strip()
 
-        antwort = response.content[0].text
         return {
             "antwort": antwort,
             "stimmung": _stimmung_erkennen(antwort),
@@ -133,46 +128,37 @@ Erinnerungen an den Spieler: {', '.join(npc.get('erinnerungen', [])) or 'noch ke
 
 
 def welt_generieren(welt_name: str, biom_beschreibung: str, api_key: str) -> dict:
-    """
-    Lässt Claude eine neue Welt mit NPCs und Geschichte generieren.
-    """
+    """Lässt Gemini eine neue Welt generieren."""
     if not ki_verfuegbar(api_key):
         return _fallback_welt()
 
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        model = _get_model(api_key)
 
-        prompt = f"""Erstelle eine Spielwelt für das RPG "Waldpfade" mit folgenden Parametern:
+        prompt = f"""Erstelle eine Spielwelt für das RPG "Waldpfade":
 Name: {welt_name}
-Biom/Beschreibung: {biom_beschreibung}
+Biom: {biom_beschreibung}
 
-Antworte NUR mit einem JSON-Objekt (kein Markdown, kein Text drumherum):
+Antworte NUR mit einem JSON-Objekt, kein Markdown:
 {{
-  "beschreibung": "Kurze atmosphärische Beschreibung der Welt (2 Sätze)",
+  "beschreibung": "Kurze atmosphärische Beschreibung (2 Sätze)",
   "besonderheit": "Was macht diese Welt einzigartig?",
-  "startgeschichte": "Einleitungstext wenn der Spieler die Welt betritt (3-4 Sätze)",
+  "startgeschichte": "Einleitungstext (3-4 Sätze)",
   "haupt_quest": "Name der Hauptquest",
   "haupt_quest_beschreibung": "Worum geht es?",
   "npc_extra": {{
-    "name": "Name eines einzigartigen NPC dieser Welt",
+    "name": "Name eines einzigartigen NPC",
     "titel": "Beruf/Rolle",
-    "persoenlichkeit": "Persönlichkeitsbeschreibung",
+    "persoenlichkeit": "Persönlichkeit",
     "beschreibung": "Wer ist diese Person?"
   }},
   "geheimnis": "Ein Geheimnis das der Spieler entdecken kann"
 }}"""
 
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=600,
-            messages=[{"role": "user", "content": prompt}]
-        )
-
-        text = response.content[0].text.strip()
+        response = model.generate_content(prompt)
+        text = response.text.strip()
         text = re.sub(r'```json\s*', '', text)
         text = re.sub(r'```\s*', '', text)
-
-        import json
         return json.loads(text)
 
     except Exception as e:
@@ -185,47 +171,40 @@ def _parse_antwort(text: str) -> dict:
 
     aenderungen = {}
 
-    # Items parsen
     for match in re.finditer(r'\[([+-])Item: ([^,]+),\s*(\d+)\]', text):
         op, item, menge = match.group(1), match.group(2).strip(), int(match.group(3))
         if "items" not in aenderungen:
             aenderungen["items"] = []
         aenderungen["items"].append({"op": op, "item": item.lower(), "menge": menge})
 
-    # HP parsen
     m = re.search(r'\[HP:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["hp"] = int(m.group(1))
 
-    # Hunger parsen
     m = re.search(r'\[HUNGER:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["hunger"] = int(m.group(1))
 
-    # Durst parsen
     m = re.search(r'\[DURST:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["durst"] = int(m.group(1))
 
-    # Energie parsen
     m = re.search(r'\[ENERGIE:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["energie"] = int(m.group(1))
 
-    # Ruf parsen
     m = re.search(r'\[RUF_WALD:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["ruf_wald"] = int(m.group(1))
+
     m = re.search(r'\[RUF_STADT:\s*([+-]?\d+)\]', text)
     if m:
         aenderungen["ruf_stadt"] = int(m.group(1))
 
-    # Zeit parsen
     m = re.search(r'\[ZEIT:\s*(\d+)\]', text)
     if m:
         aenderungen["zeit"] = int(m.group(1))
 
-    # Tags aus der Antwort entfernen für die saubere Darstellung
     sauber = re.sub(r'\[[\w+\-:, ]+\]', '', text).strip()
 
     return {
@@ -238,28 +217,22 @@ def _parse_antwort(text: str) -> dict:
 
 def _aenderungen_anwenden(gs: dict, aenderungen: dict):
     """Wendet geparste KI-Änderungen auf den Spielzustand an."""
-    from utils.game_state import spieler, inventar_hinzufuegen, inventar_entfernen, tick_zeit, log_eintrag
-
+    from utils.game_state import (spieler, inventar_hinzufuegen,
+                                   inventar_entfernen, tick_zeit, log_eintrag)
     sp = spieler(gs)
 
     if "hp" in aenderungen:
         sp["hp"] = max(0, min(sp["hp_max"], sp["hp"] + aenderungen["hp"]))
-
     if "hunger" in aenderungen:
         sp["hunger"] = max(0, min(100, sp["hunger"] + aenderungen["hunger"]))
-
     if "durst" in aenderungen:
         sp["durst"] = max(0, min(100, sp["durst"] + aenderungen["durst"]))
-
     if "energie" in aenderungen:
         sp["energie"] = max(0, min(100, sp["energie"] + aenderungen["energie"]))
-
     if "ruf_wald" in aenderungen:
         sp["ruf_wald"] = max(0, min(100, sp["ruf_wald"] + aenderungen["ruf_wald"]))
-
     if "ruf_stadt" in aenderungen:
         sp["ruf_stadt"] = max(0, min(100, sp["ruf_stadt"] + aenderungen["ruf_stadt"]))
-
     if "items" in aenderungen:
         for item_aend in aenderungen["items"]:
             if item_aend["op"] == "+":
@@ -267,13 +240,11 @@ def _aenderungen_anwenden(gs: dict, aenderungen: dict):
                 log_eintrag(gs, f"+{item_aend['menge']} {item_aend['item']} erhalten", "item")
             else:
                 inventar_entfernen(gs, item_aend["item"], item_aend["menge"])
-
     if "zeit" in aenderungen:
         tick_zeit(gs, aenderungen["zeit"])
 
 
 def _stimmung_erkennen(text: str) -> str:
-    """Erkennt die Stimmung einer NPC-Antwort."""
     text_lower = text.lower()
     if any(w in text_lower for w in ["freut", "lächelt", "lacht", "wunderbar", "gerne"]):
         return "freudig"
@@ -288,7 +259,7 @@ def _stimmung_erkennen(text: str) -> str:
 
 
 def _fallback_antwort(aktion: str) -> dict:
-    """Fallback-Antworten wenn keine KI verfügbar ist."""
+    import random
     antworten = [
         "Du handelst bedächtig. Die Natur um dich herum reagiert auf deine Präsenz.",
         "Der Wald nimmt deine Aktion zur Kenntnis. Ein leises Rascheln in den Blättern.",
@@ -296,9 +267,8 @@ def _fallback_antwort(aktion: str) -> dict:
         "Mit ruhiger Hand führst du aus, was du geplant hast.",
         "Die Stille des Waldes begleitet deine Handlung.",
     ]
-    import random
     return {
-        "antwort": random.choice(antworten) + "\n\n*(Aktiviere die KI in den Einstellungen für echte KI-Antworten)*",
+        "antwort": random.choice(antworten) + "\n\n*(KI nicht aktiv — Gemini API-Key in den Einstellungen eintragen)*",
         "warnung": False,
         "aenderungen": {"zeit": 30},
         "fehler": "no_ki"
@@ -306,17 +276,14 @@ def _fallback_antwort(aktion: str) -> dict:
 
 
 def _fallback_npc_dialog(npc: dict, frage: str) -> dict:
-    """Fallback NPC-Dialog ohne KI."""
     status = npc.get("status", "neutral")
     name = npc["name"]
-
     if status == "feindlich":
         antwort = f"{name} starrt dich misstrauisch an und sagt nichts."
     elif status in ["freundlich", "vertrauter_freund"]:
-        antwort = f"{name} lächelt freundlich. 'Schön, dich zu sehen.' *(KI für echte Dialoge aktivieren)*"
+        antwort = f"{name} lächelt freundlich. *(Gemini API-Key aktivieren für echte Dialoge)*"
     else:
-        antwort = f"{name} schaut dich kurz an. *(KI für echte Dialoge aktivieren)*"
-
+        antwort = f"{name} schaut dich kurz an. *(Gemini API-Key aktivieren für echte Dialoge)*"
     return {"antwort": antwort, "stimmung": "neutral", "fehler": "no_ki"}
 
 
