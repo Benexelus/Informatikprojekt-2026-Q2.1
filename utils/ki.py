@@ -23,7 +23,25 @@ def ki_verfuegbar(api_key: str) -> bool:
 def _get_model(api_key: str):
     """Gibt ein konfiguriertes Gemini-Modell zurück."""
     genai.configure(api_key=api_key)
-    return genai.GenerativeModel("gemini-2.0-flash")
+    # gemini-2.0-flash-lite hat höhere kostenlose Limits (30 RPM statt 15)
+    return genai.GenerativeModel("gemini-2.0-flash-lite")
+
+
+def _generate_with_retry(model, prompt: str, max_versuche: int = 3) -> str:
+    """Führt eine Anfrage mit automatischem Retry bei Rate-Limit durch."""
+    import time
+    for versuch in range(max_versuche):
+        try:
+            response = model.generate_content(prompt)
+            return response.text.strip()
+        except Exception as e:
+            fehler = str(e).lower()
+            if "quota" in fehler or "limit" in fehler or "429" in fehler:
+                if versuch < max_versuche - 1:
+                    time.sleep(5 + versuch * 5)
+                    continue
+            raise e
+    raise Exception("Rate limit nach mehreren Versuchen")
 
 
 def aktion_ausfuehren(aktion: str, kontext: str, api_key: str,
@@ -53,8 +71,7 @@ def aktion_ausfuehren(aktion: str, kontext: str, api_key: str,
 
         prompt = f"{kontext}\n\n{history_text}\n\nSpieler: {aktion}\nSpielleiter:"
 
-        response = model.generate_content(prompt)
-        antwort_text = response.text.strip()
+        antwort_text = _generate_with_retry(model, prompt)
         return _parse_antwort(antwort_text)
 
     except Exception as e:
@@ -114,8 +131,7 @@ Erinnerungen an den Spieler: {', '.join(npc.get('erinnerungen', [])) or 'noch ke
 
         prompt = f"{npc_kontext}\n{history_text}\n\nSpieler: {spieler_frage}\n{npc['name']}:"
 
-        response = model.generate_content(prompt)
-        antwort = response.text.strip()
+        antwort = _generate_with_retry(model, prompt)
 
         return {
             "antwort": antwort,
@@ -155,8 +171,7 @@ Antworte NUR mit einem JSON-Objekt, kein Markdown:
   "geheimnis": "Ein Geheimnis das der Spieler entdecken kann"
 }}"""
 
-        response = model.generate_content(prompt)
-        text = response.text.strip()
+        text = _generate_with_retry(model, prompt)
         text = re.sub(r'```json\s*', '', text)
         text = re.sub(r'```\s*', '', text)
         return json.loads(text)
