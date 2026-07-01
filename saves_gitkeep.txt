@@ -1,0 +1,2 @@
+# Dieser Ordner speichert Spielstände.
+# Die JSON-Dateien werden automatisch erstellt wenn du das Spiel startest.
