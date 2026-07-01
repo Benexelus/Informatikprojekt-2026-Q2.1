@@ -23,7 +23,7 @@ def ki_verfuegbar(api_key: str) -> bool:
 def _get_model(api_key: str):
     """Gibt ein konfiguriertes Gemini-Modell zurück."""
     genai.configure(api_key=api_key)
-    return genai.GenerativeModel("gemini-1.5-flash")
+    return genai.GenerativeModel("gemini-2.0-flash")
 
 
 def aktion_ausfuehren(aktion: str, kontext: str, api_key: str,
